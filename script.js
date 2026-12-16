@@ -427,19 +427,38 @@ async function handleLogout() {
 $("logoutButton").addEventListener("click", handleLogout);
 
 // ----- Lupa sandi (popup di halaman login) -----
-// Tahap 1 "request": isi email -> link dikirim lewat email
-// Tahap 2 "update" : dari link di email, isi password baru
+// Tahap 1 "request": isi email -> KODE verifikasi dikirim lewat email
+// Tahap 2 "code"   : masukkan kode dari email
+// Tahap 3 "update" : kode benar -> isi password baru
 
 let recoveryMode = IS_RECOVERY_LINK;
+let resetEmail = "";            // email yang diisi pada tahap 1
+let codeNeedsEmail = false;     // true bila masuk lewat tombol "Sudah punya kode?"
+let resendTimer = null;
 
 function setForgotStage(stage) {
-    const update = stage === "update";
-    $("resetPasswordForm").hidden = update;
-    $("newPasswordForm").hidden = !update;
-    $("forgotTitle").textContent = update ? "Buat Password Baru" : "Atur Ulang Password";
-    $("forgotDescription").textContent = update
-        ? "Masukkan password baru untuk akunmu."
-        : "Lupa password? Masukkan email akunmu. Kami akan mengirim link untuk membuat password baru.";
+    $("resetPasswordForm").hidden = stage !== "request";
+    $("codeForm").hidden = stage !== "code";
+    $("newPasswordForm").hidden = stage !== "update";
+
+    const text = {
+        request: [
+            "Atur Ulang Password",
+            "Lupa password? Masukkan email akunmu. Kami akan mengirim kode verifikasi ke email tersebut."
+        ],
+        code: [
+            "Masukkan Kode",
+            codeNeedsEmail
+                ? "Masukkan email akunmu dan kode verifikasi yang dikirim ke email tersebut."
+                : `Jika ${resetEmail} terdaftar, kode verifikasi sudah dikirim. Cek kotak masuk dan folder spam.`
+        ],
+        update: [
+            "Buat Password Baru",
+            "Verifikasi berhasil. Masukkan password baru untuk akunmu."
+        ]
+    }[stage];
+    $("forgotTitle").textContent = text[0];
+    $("forgotDescription").textContent = text[1];
 }
 
 function openForgotModal(stage = "request") {
@@ -447,11 +466,46 @@ function openForgotModal(stage = "request") {
     $("forgotModal").classList.add("active");
 }
 
+// Tombol "Kirim ulang kode" dikunci 60 detik (Supabase membatasi permintaan berulang)
+function resetResendButton() {
+    clearInterval(resendTimer);
+    const btn = $("resendCode");
+    btn.disabled = false;
+    btn.textContent = "Kirim ulang kode";
+}
+
+function startResendCooldown(seconds = 60) {
+    const btn = $("resendCode");
+    clearInterval(resendTimer);
+    let left = seconds;
+    btn.disabled = true;
+    const tick = () => {
+        if (left <= 0) return resetResendButton();
+        btn.textContent = `Kirim ulang kode (${left} dtk)`;
+        left--;
+    };
+    tick();
+    resendTimer = setInterval(tick, 1000);
+}
+
+function showCodeStage(needEmail) {
+    codeNeedsEmail = needEmail;
+    $("codeEmailField").hidden = !needEmail;
+    $("codeEmail").required = needEmail;
+    $("codeEmail").value = needEmail ? $("resetEmail").value.trim() : "";
+    $("resetCode").value = "";
+    setForgotStage("code");
+}
+
 async function closeForgotModal() {
     $("forgotModal").classList.remove("active");
     $("resetPasswordForm").reset();
+    $("codeForm").reset();
     $("newPasswordForm").reset();
-    if (recoveryMode) {          // batal di tengah jalan: akhiri sesi sementara dari link
+    resetEmail = "";
+    codeNeedsEmail = false;
+    resetResendButton();
+    if (recoveryMode) {          // batal di tengah jalan: akhiri sesi sementara
         recoveryMode = false;
         try { await sb.auth.signOut(); } catch (err) { console.error(err); }
     }
@@ -467,6 +521,7 @@ $("forgotModal").addEventListener("click", function (e) {
     if (e.target === $("forgotModal")) closeForgotModal();
 });
 
+// Tahap 1: kirim kode ke email
 $("resetPasswordForm").addEventListener("submit", async function (e) {
     e.preventDefault();
     if (!sb) return;
@@ -474,13 +529,64 @@ $("resetPasswordForm").addEventListener("submit", async function (e) {
     const btn = e.target.querySelector("button[type=submit]");
     btn.disabled = true;
     try {
-        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: REDIRECT_URL });
+        const { error } = await sb.auth.resetPasswordForEmail(email);
         if (error) return alert(friendlyError(error));
-        await closeForgotModal();
-        showAuthMessage("Jika email terdaftar, link untuk membuat password baru sudah dikirim. Cek kotak masuk (dan folder spam).", true);
+        resetEmail = email;
+        showCodeStage(false);
+        startResendCooldown();
     } finally {
         btn.disabled = false;
     }
+});
+
+// Sudah punya kode (mis. dikirim admin): langsung ke tahap 2
+$("haveCode").addEventListener("click", function () {
+    resetResendButton();
+    showCodeStage(true);
+});
+
+// Tahap 2: periksa kode
+$("codeForm").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    if (!sb) return;
+    const email = (codeNeedsEmail ? $("codeEmail").value : resetEmail).trim().toLowerCase();
+    const token = $("resetCode").value.replace(/\s/g, "");
+    if (!email) return alert("Isi email akunmu terlebih dahulu.");
+    if (!/^\d{6,10}$/.test(token)) return alert("Kode berupa angka (biasanya 6 digit).");
+
+    const btn = e.target.querySelector("button[type=submit]");
+    btn.disabled = true;
+    recoveryMode = true;         // sesi sementara dari kode: wajib lanjut buat password baru
+    try {
+        const { error } = await sb.auth.verifyOtp({ email, token, type: "recovery" });
+        if (error) {
+            recoveryMode = false;
+            return alert(/expired|invalid/i.test(error.message)
+                ? "Kode salah atau sudah kedaluwarsa. Periksa kembali, atau kirim ulang kode."
+                : friendlyError(error));
+        }
+        resetResendButton();
+        setForgotStage("update");
+    } finally {
+        btn.disabled = false;
+    }
+});
+
+// Kirim ulang kode
+$("resendCode").addEventListener("click", async function () {
+    if (!sb) return;
+    const email = (codeNeedsEmail ? $("codeEmail").value : resetEmail).trim().toLowerCase();
+    if (!email) return alert("Isi email akunmu terlebih dahulu.");
+    this.disabled = true;
+    const { error } = await sb.auth.resetPasswordForEmail(email);
+    if (error) {
+        this.disabled = false;
+        return alert(friendlyError(error));
+    }
+    resetEmail = email;
+    $("resetCode").value = "";
+    startResendCooldown();
+    alert("Kode baru sudah dikirim. Gunakan kode yang terbaru.");
 });
 
 $("newPasswordForm").addEventListener("submit", async function (e) {
@@ -1871,12 +1977,12 @@ function openEditUser(id) {
 async function openResetPassword(id) {
     const user = findUser(id);
     if (!user) return;
-    if (!confirm(`Kirim link reset password ke ${user.email}?\n\nPengguna akan menerima email berisi link untuk membuat password baru.`)) return;
+    if (!confirm(`Kirim kode reset password ke ${user.email}?\n\nPengguna akan menerima email berisi kode. Pengguna memasukkannya lewat "Lupa sandi" → "Sudah punya kode?" di halaman login.`)) return;
 
-    const { error } = await sb.auth.resetPasswordForEmail(user.email, { redirectTo: REDIRECT_URL });
+    const { error } = await sb.auth.resetPasswordForEmail(user.email);
     alert(error
         ? "Gagal mengirim email: " + friendlyError(error)
-        : `Link reset password sudah dikirim ke ${user.email}.`);
+        : `Kode reset password sudah dikirim ke ${user.email}.`);
 }
 
 async function adminDeleteUser(id) {
