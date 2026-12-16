@@ -2223,3 +2223,34 @@ body.theme-admin select:focus-visible { outline-color: rgba(30, 63, 143, 0.22); 
 body.theme-admin th,
 body.theme-admin tfoot td { background: #f8f9fd; }
 body.theme-admin .profile-info input { background: #f8f9fd; }
+
+/* =====================================
+   LUPA SANDI DENGAN KODE VERIFIKASI
+===================================== */
+.forgot-modal .code-input {
+    text-align: center;
+    font-size: 22px;
+    font-weight: bold;
+    letter-spacing: 8px;
+}
+
+.resend-code {
+    display: block;
+    width: 100%;
+    margin-top: 14px;
+    border: none;
+    background: transparent;
+    color: #198754;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.resend-code:hover:not(:disabled) {
+    text-decoration: underline;
+}
+
+.resend-code:disabled {
+    color: var(--muted);
+    cursor: default;
+}
